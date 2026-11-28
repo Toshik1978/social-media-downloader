@@ -49,8 +49,23 @@ On push to `main` it publishes Tests/Coverage badges by updating gist
 `GIST_SECRET_TOKEN` (a PAT with `gist` scope — must be created by a maintainer; the badge JSON is
 seeded so badges render even before the first CI publish).
 
-Two more workflows: `.github/workflows/secret-scan.yml` (gitleaks on push/PR) and
-`.github/workflows/docker-publish.yml` (builds/pushes the image to GHCR on git **tags**).
+More workflows: `.github/workflows/secret-scan.yml` (gitleaks on push/PR), `commit-lint.yml` (Conventional
+Commits) and `release.yml` (on `v*` tags, see below).
+
+### Releasing
+
+A release is cut by pushing a `v*` tag; the tag is the version (semver).
+
+1. `TAG=vX.Y.Z task changelog` prepends the commit list (git-cliff, `.cliff.toml`) to `CHANGELOG.md`; write
+   the summary/highlights above it. Keep the `.cliff.toml` `header` byte-identical to the top of `CHANGELOG.md`.
+2. Bump `version` in `pyproject.toml`, run `uv lock`, commit as `chore(release): X.Y.Z` on `main`, push.
+3. `git tag vX.Y.Z && git push origin vX.Y.Z`. Don't create the release in the GitHub UI.
+
+`release.yml` then fails fast unless the tag matches `pyproject.toml` (`.github/scripts/check-release-version.sh`)
+and has a `CHANGELOG.md` section (`.github/scripts/extract-changelog.sh`), runs `ci.yml` (reusable via
+`workflow_call`) on the tagged commit, then builds the multi-arch image to GHCR (`vX.Y.Z`, `X.Y.Z`, and `latest`
+unless the tag has a `-` pre-release suffix), attests it, and creates the GitHub Release from the changelog
+section plus a `docker pull` line and a compare link.
 
 ## Architecture
 

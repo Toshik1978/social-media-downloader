@@ -1,0 +1,6 @@
+version: "3"
+
+tasks:
+  changelog:
+    desc: 'Prepend the next release''s commit list to CHANGELOG.md (TAG=v2.4.0 overrides the computed bump)'
+    cmd: git-cliff --unreleased {{if .TAG}}--tag {{.TAG}}{{else}}--bump{{end}} --prepend CHANGELOG.md

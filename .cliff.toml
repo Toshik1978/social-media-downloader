@@ -1,0 +1,72 @@
+# git-cliff configuration.
+#
+# git-cliff generates only the grouped commit list under each release heading.
+# The prose above it — the summary and the highlights — is hand-written.
+# `TAG=vX.Y.Z task changelog` prepends a new section; you then write the
+# prose into it before tagging.
+
+[changelog]
+# MUST stay byte-identical to the top of CHANGELOG.md (its title, the framing
+# paragraphs, the `---` and the blank line after it). `--prepend` strips this
+# string from the existing file and re-emits it above the new section; if it
+# does not match, the strip silently no-ops and the new section lands *above*
+# the file title — which also makes .github/scripts/extract-changelog.sh
+# swallow the preamble into the release body. Edit one, edit the other.
+header = """
+# Changelog
+
+What changed in each release and why. Highlights are written by hand; the
+commit lists under them are generated with [git-cliff](https://git-cliff.org)
+via `TAG=vX.Y.Z task changelog`. Sections up to v2.3.2 were backfilled from
+the GitHub release notes and have no commit lists.
+
+Versions follow [semver](https://semver.org). Commits follow
+[Conventional Commits](https://www.conventionalcommits.org).
+
+---
+
+"""
+body = """
+{% if version %}\
+## {{ version }} — {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+## Unreleased
+{% endif %}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- [{{ commit.id | truncate(length=7, end="") }}](https://github.com/Toshik1978/social-media-downloader/commit/{{ commit.id }}) {{ commit.raw_message | split(pat="\\n") | first | trim }}
+{%- endfor %}
+{% endfor %}
+---
+
+
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+# Keep non-conventional commits — they land in "Others" rather than vanishing.
+filter_unconventional = false
+filter_commits = false
+tag_pattern = "v[0-9]*"
+sort_commits = "oldest"
+topo_order = false
+
+# Order matters: the first matching parser wins. Skips come first so that,
+# for example, `chore(release):` never reaches the catch-all Others rule.
+commit_parsers = [
+  { message = '^Merge ', skip = true },
+  { message = '^chore', skip = true },
+  { message = '^test', skip = true },
+  { message = '^style', skip = true },
+  # Dependabot noise (build(deps) and build(deps-dev)): without these the
+  # changelog is mostly version bumps. Single-quoted TOML literal strings, so
+  # the backslash reaches the regex engine as-is. Do not double it.
+  { message = '^build\(deps', skip = true },
+  { message = '^ci\(deps', skip = true },
+  { message = '^feat', group = "<!-- 0 -->Features" },
+  { message = '^fix', group = "<!-- 1 -->Bug Fixes" },
+  { message = '.*', group = "<!-- 2 -->Others" },
+]

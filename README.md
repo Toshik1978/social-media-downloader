@@ -66,8 +66,9 @@ docker run -d \
   ghcr.io/toshik1978/social-media-downloader:latest
 ```
 
-The image is published to GitHub Container Registry on every git tag (see
-[`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml)).
+The image is published to GitHub Container Registry on every release (see
+[`.github/workflows/release.yml`](.github/workflows/release.yml)), tagged `latest`, `vX.Y.Z` and `X.Y.Z`.
+What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 Mount `/app/.data` to a volume to persist per-user stats across restarts.
 

@@ -1,5 +1,8 @@
 [tools]
 uv = 'latest'
+# Generates the commit lists in CHANGELOG.md (`task changelog`).
+git-cliff = '2'
 
 [env]
 _.python.venv = { path = ".venv" }
+
