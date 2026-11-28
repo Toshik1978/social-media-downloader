@@ -136,19 +136,17 @@ class SocialMediaBot(TelegramBot):
                         unavailable.append(social.__class__.__name__)
                     continue
 
-                # The caption describes the whole post, so only the first sent message carries it.
-                caption = self.__get_caption(media)
-                if len(media.album) > 0:
-                    await self._reply_album(update, context, media.album, caption)
-                    is_found, caption = True, None
-                if len(media.gifs) > 0:
-                    await self._reply_gifs(update, context, media.gifs, caption)
-                    is_found, caption = True, None
-                if len(media.videos) > 0:
-                    await self._reply_videos(update, context, media.videos, caption)
-                    is_found, caption = True, None
-                if len(media.audios) > 0:
-                    await self._reply_audios(update, context, media.audios, caption)
+                try:
+                    if await self.__reply_media(update, context, media):
+                        is_found = True
+                except telegram.error.TimedOut as e:
+                    # Telegram may still deliver the message, so neither retry nor send a fallback (it'd duplicate);
+                    # the rest of this link's media is skipped.
+                    self._log(
+                        update,
+                        "warning",
+                        f"{social.__class__.__name__} media send timed out: {e.__class__.__qualname__}: {e}",
+                    )
                     is_found = True
 
         if not is_found and unavailable:
@@ -157,6 +155,24 @@ class SocialMediaBot(TelegramBot):
             )
         elif not is_found:
             await update.effective_message.reply_text("No media found", do_quote=True)
+
+    async def __reply_media(self, update: Update, context: CallbackContext, media: Medias) -> bool:
+        """Send an adapter's media; return whether there was any."""
+
+        # The caption describes the whole post, so only the first sent message carries it.
+        caption = self.__get_caption(media)
+        if len(media.album) > 0:
+            await self._reply_album(update, context, media.album, caption)
+            caption = None
+        if len(media.gifs) > 0:
+            await self._reply_gifs(update, context, media.gifs, caption)
+            caption = None
+        if len(media.videos) > 0:
+            await self._reply_videos(update, context, media.videos, caption)
+            caption = None
+        if len(media.audios) > 0:
+            await self._reply_audios(update, context, media.audios, caption)
+        return bool(media.album or media.gifs or media.videos or media.audios)
 
     async def __get_media(self, update: Update, social: SocialMedia, url: str) -> Medias:
         """Run the adapter off the event loop; tell the user when it takes a while (YouTube downloads, re-encodes)."""

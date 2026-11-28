@@ -9,7 +9,7 @@ import telegram.error
 from requests.structures import CaseInsensitiveDict
 from telegram import constants
 
-from bot.telegram_bot import MEDIA_WRITE_TIMEOUT
+from bot.telegram_bot import MEDIA_WRITE_TIMEOUT, READ_TIMEOUT
 from media.media import Audio, Gif, Medias, Photo, ServiceUnavailable, SocialMedia, Video
 from tests.conftest import make_context, make_update
 
@@ -166,6 +166,28 @@ async def test_status_message_delete_failure_keeps_the_media(bot, monkeypatch):
     await bot.download_message_handler(update, context)
     update.effective_message.reply_animation.assert_awaited_once()
     assert "No media found" not in texts(update)
+
+
+async def test_media_send_timeout_is_logged_not_raised(bot, monkeypatch):
+    # Telegram may still deliver a timed-out message: no traceback, no fallback, no "No media found".
+    monkeypatch.setattr(requests, "get", lambda *a, **k: fake_response(1024))
+    bot._SocialMediaBot__sm = [FakeAdapter(Medias(videos=[Video("http://v/s.mp4")], gifs=[Gif("http://g/1.gif")]))]
+    update, context = make_update(text="x"), make_context()
+    update.effective_message.reply_animation.side_effect = telegram.error.TimedOut()
+    await bot.download_message_handler(update, context)
+    update.effective_message.reply_video.assert_not_awaited()
+    assert texts(update) == []
+
+
+async def test_media_send_timeout_does_not_stop_other_adapters(bot):
+    bot._SocialMediaBot__sm = [
+        FakeAdapter(Medias(gifs=[Gif("http://g/1.gif")])),
+        FakeAdapter(Medias(album=[Photo("http://p/1.jpg")])),
+    ]
+    update, context = make_update(text="x"), make_context()
+    update.effective_message.reply_animation.side_effect = telegram.error.TimedOut()
+    await bot.download_message_handler(update, context)
+    update.effective_message.reply_media_group.assert_awaited_once()
 
 
 async def test_download_photos(bot):
@@ -706,6 +728,10 @@ def test_log_unknown_level(bot):
     # Unknown level names fall through getattr(logging, ...) -> AttributeError guard
     with pytest.raises(AttributeError):
         bot._log(make_update(), "not-a-level", "msg")
+
+
+def test_media_sends_get_a_long_read_timeout(bot):
+    assert bot.application.bot.request.read_timeout == READ_TIMEOUT
 
 
 def test_media_uploads_get_a_long_write_timeout(bot):

@@ -11,6 +11,10 @@ from telegram.ext import Application, CallbackContext, CommandHandler, MessageHa
 MEDIA_WRITE_TIMEOUT = 300
 """Seconds allowed to upload a media file (50 MB at ~1.5 Mbit/s)."""
 
+READ_TIMEOUT = 120
+"""Seconds to wait for Telegram's answer. A video sent by URL is answered only after Telegram has fetched it (up to
+20 MB, e.g. from Instagram's CDN) and processed it, which often outlasts PTB's default 5 s."""
+
 """Command description decorator."""
 
 
@@ -42,11 +46,13 @@ class TelegramBot:
         # Create an application. Uploads can be close to the 50 MB limit, and PTB's default 20 s media write
         # timeout fails them on slower links. Widening the except clauses instead isn't safe: TimedOut can fire
         # even when Telegram got the file, which would add a duplicate fallback message.
+        # Telegram answers a media message only once it has fetched/processed the file, hence the long read timeout.
         # Updates are handled concurrently: a download or re-encode can take minutes.
         self.application = (
             Application.builder()
             .token(token)
             .persistence(persistence)
+            .read_timeout(READ_TIMEOUT)
             .media_write_timeout(MEDIA_WRITE_TIMEOUT)
             .concurrent_updates(True)
             .post_init(self._post_init)

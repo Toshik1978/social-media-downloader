@@ -128,7 +128,9 @@ The entry point is `main.py` (`main:main`). Adapters + the bot:
   file; `YouTubeMusic` returns nothing if the stream exceeds the upload limit. `album` items go out as
   media groups of at most 10 (`constants.MediaGroupLimit.MAX_MEDIA_LENGTH`); if Telegram rejects a group
   that has videos (`BadRequest`, e.g. a video over 20 MB), that batch is resent per kind (photos group,
-  then videos via the size-aware path). Media uploads get a 300 s write timeout (`MEDIA_WRITE_TIMEOUT`).
+  then videos via the size-aware path). Media uploads get a 300 s write timeout (`MEDIA_WRITE_TIMEOUT`), and every Telegram request a 120 s read
+  timeout (`READ_TIMEOUT`): Telegram answers a URL video only after fetching it. A send that still raises `TimedOut`
+  is logged and the link's remaining media skipped — no retry or fallback, since Telegram may have delivered it.
 - Persistence is a pickle file at `.data/persistence`; the `.data/` dir is gitignored.
 - Secrets (`.env`, `RAPID_API_KEY`, `BOT_TOKEN`) must never be committed.
 - Flat layout: `main.py` plus the packages, all listed in
