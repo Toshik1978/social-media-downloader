@@ -1,9 +1,6 @@
 import logging
-from unittest.mock import MagicMock
-from urllib.error import HTTPError
 
-import pytest
-
+from tests.yt_fakes import audio_format, info_dict, patch_ytdlp, playlist_dict, video_format
 from yt.youtube_music import YouTubeMusic
 
 logger = logging.getLogger("test")
@@ -11,82 +8,68 @@ logger = logging.getLogger("test")
 URL = "https://music.youtube.com/watch?v=abc"
 
 
-def fake_stream(filesize: int) -> MagicMock:
-    stream = MagicMock()
-    stream.filesize = filesize
-    stream.url = "https://youtube/audio"
-    stream.iter_chunks.return_value = [b"x" * 16, b"y" * 16]
-    return stream
-
-
-def patch_ytube(monkeypatch, stream, author="Artist - Topic"):
-    def factory(url):
-        yt = MagicMock()
-        yt.title = "Song"
-        yt.author = author
-        yt.length = 215
-        yt.streams.get_audio_only.return_value = stream
-        return yt
-
-    monkeypatch.setattr("yt.youtube_music.YTube", factory)
+def music_info(formats: list[dict], **extra) -> dict:
+    # What yt-dlp returns for a music.youtube.com track
+    return info_dict(
+        formats,
+        **{"title": "Song (Official Video)", "track": "Song", "artists": ["Artist"], "uploader": "Artist", **extra},
+    )
 
 
 def test_downloads_audio_with_metadata(monkeypatch):
-    stream = fake_stream(100)
-    patch_ytube(monkeypatch, stream)
+    formats = [audio_format("139", 50, abr=48.8), audio_format("140", 100), video_format("136", 720, 100)]
+    fake = patch_ytdlp(monkeypatch, music_info(formats))
     media = YouTubeMusic(logger, limit=500).get_media(URL)
 
-    assert len(media.audios) == 1
+    assert fake.downloads == ["140"]
     audio = media.audios[0]
-    assert (audio.title, audio.performer, audio.duration) == ("Song", "Artist", 215)
-    # The temp file holds the streamed bytes
-    assert audio.file.read() == b"x" * 16 + b"y" * 16
-    # pytubefix's default range size is kept (a chunk size would change it module-wide)
-    stream.iter_chunks.assert_called_once_with()
+    assert (audio.file.read(), audio.title, audio.performer, audio.duration) == (b"<140>", "Song", "Artist", 215)
     assert media.videos == []
     # Title and performer are shown by the audio player, no caption needed
     assert media.caption is None
 
 
+def test_joins_several_artists(monkeypatch):
+    patch_ytdlp(monkeypatch, music_info([audio_format("140", 100)], artists=["Artist", "Guest"]))
+    media = YouTubeMusic(logger, limit=500).get_media(URL)
+    assert media.audios[0].performer == "Artist, Guest"
+
+
+def test_without_track_metadata_falls_back_to_title_and_channel(monkeypatch):
+    # e.g. a music.youtube.com link to a regular upload; auto-generated artist channels are named "<Artist> - Topic"
+    info = info_dict([audio_format("140", 100)], title="Song", uploader="Artist - Topic")
+    patch_ytdlp(monkeypatch, info)
+    audio = YouTubeMusic(logger, limit=500).get_media(URL).audios[0]
+    assert (audio.title, audio.performer) == ("Song", "Artist")
+
+
 def test_keeps_regular_channel_name(monkeypatch):
-    patch_ytube(monkeypatch, fake_stream(100), author="Some Channel")
-    media = YouTubeMusic(logger, limit=500).get_media(URL)
-    assert media.audios[0].performer == "Some Channel"
+    patch_ytdlp(monkeypatch, info_dict([audio_format("140", 100)], uploader="Some Channel"))
+    assert YouTubeMusic(logger, limit=500).get_media(URL).audios[0].performer == "Some Channel"
 
 
-def test_no_audio_stream_returns_empty(monkeypatch):
-    patch_ytube(monkeypatch, None)
-    media = YouTubeMusic(logger, limit=500).get_media(URL)
-    assert media.audios == []
+def test_prefers_m4a_over_higher_bitrate_opus(monkeypatch):
+    # Telegram plays AAC as a music track, not Opus in WebM
+    formats = [audio_format("140", 100), audio_format("251", 100, abr=160.0, ext="webm")]
+    fake = patch_ytdlp(monkeypatch, music_info(formats))
+    YouTubeMusic(logger, limit=500).get_media(URL)
+    assert fake.downloads == ["140"]
+
+
+def test_no_m4a_audio_returns_empty(monkeypatch):
+    fake = patch_ytdlp(monkeypatch, music_info([audio_format("251", 100, ext="webm"), video_format("136", 720, 100)]))
+    assert YouTubeMusic(logger, limit=500).get_media(URL).audios == []
+    assert fake.downloads == []
 
 
 def test_audio_over_limit_returns_empty(monkeypatch):
-    stream = fake_stream(500)
-    patch_ytube(monkeypatch, stream)
-    media = YouTubeMusic(logger, limit=500).get_media(URL)
-    assert media.audios == []
-    stream.iter_chunks.assert_not_called()
+    fake = patch_ytdlp(monkeypatch, music_info([audio_format("140", 500)]))
+    assert YouTubeMusic(logger, limit=500).get_media(URL).audios == []
+    assert fake.downloads == []
 
 
-@pytest.mark.parametrize("codes, attempts_made", [((403, None), 2), ((403, 403), 2), ((404, None), 1)])
-def test_403_retries_with_another_client(monkeypatch, codes, attempts_made):
-    attempts = []
-
-    def factory(url, **kwargs):
-        attempts.append(kwargs)
-        stream = fake_stream(100)
-        if code := codes[len(attempts) - 1]:
-            stream.iter_chunks.side_effect = HTTPError("https://googlevideo/x", code, "Forbidden", None, None)
-        yt = MagicMock()
-        yt.title, yt.author, yt.length = "Song", "Artist - Topic", 215
-        yt.streams.get_audio_only.return_value = stream
-        return yt
-
-    monkeypatch.setattr("yt.youtube_music.YTube", factory)
-    if codes == (403, None):
-        media = YouTubeMusic(logger, limit=500).get_media(URL)
-        assert media.audios[0].file.read() == b"x" * 16 + b"y" * 16
-    else:
-        with pytest.raises(HTTPError):
-            YouTubeMusic(logger, limit=500).get_media(URL)
-    assert attempts == [{}, {"client": "MWEB"}][:attempts_made]
+def test_playlist_link_returns_empty(monkeypatch):
+    # Albums and playlists aren't supported
+    fake = patch_ytdlp(monkeypatch, playlist_dict())
+    assert YouTubeMusic(logger, limit=500).get_media("https://music.youtube.com/playlist?list=PL1").audios == []
+    assert fake.downloads == []

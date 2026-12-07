@@ -35,7 +35,8 @@ uv run pytest --cov          # tests + coverage (config in [tool.coverage.run])
 ```
 
 Tests cover the full codebase (100%): the async Telegram handlers and the adapters are tested
-with `requests`/`pytubefix` mocked, `media.ffmpeg` stubbed (monkeypatch `media.ffmpeg.<name>`), and a fake
+with `requests` mocked, yt-dlp faked (`tests/yt_fakes.py`: real-shaped format dicts, and a `YoutubeDL` that
+only serves downloads to the session that extracted, like YouTube), `media.ffmpeg` stubbed (monkeypatch `media.ffmpeg.<name>`), and a fake
 `Update`/`CallbackContext` (helpers in `tests/conftest.py`). `asyncio_mode = "auto"` (pytest-asyncio) means
 async tests need no decorator.
 The bot is built offline with a dummy token in an isolated cwd (the `bot` fixture).
@@ -106,11 +107,14 @@ The entry point is `main.py` (`main:main`). Adapters + the bot:
 - **`twitter/`, `instagram/`, `yt/`** — one adapter per source, each implementing `SocialMedia`.
   Twitter uses `api.fxtwitter.com` (errors arrive as JSON `code`/`message` or an HTML `og:description`) and
   puts every MP4 rendition, best first, in `source` + `fallbacks`. `yt/` holds two: `YouTube` (video: the best H.264
-  adaptive stream + the original-language M4A audio track that fit, joined with `ffmpeg.mux`; else a re-encode
-  from the best stream ≤ 720p; progressive streams only when ffmpeg is missing) and `YouTubeMusic`
-  (`music.youtube.com`, audio only via `streams.get_audio_only()` — M4A/AAC, which Telegram plays as a music
-  track). Both retry once with the `MWEB` pytubefix client when YouTube answers HTTP 403 mid-download
-  (`yt/retry.py`, a fresh `YTube` per attempt); other errors aren't retried. `YouTube` excludes
+  video-only format + the original-language M4A audio (highest `language_preference`) that fit, joined with
+  `ffmpeg.mux`; else a re-encode from the best format ≤ 720p; single-file formats only when ffmpeg is missing; only
+  direct HTTPS formats of known size) and `YouTubeMusic` (`music.youtube.com`, audio only: the same M4A/AAC pick,
+  which Telegram plays as a music track; title/artist from yt-dlp's `track`/`artists`). Both go through `yt/ytdlp.py`: a `Session` (one per link) wraps one yt-dlp `YoutubeDL` that extracts the
+  formats, and the adapter picks formats from `info["formats"]` itself and downloads them with that same session —
+  YouTube binds the stream URLs to the extracting session's cookies and answers any other one HTTP 403. yt-dlp
+  solves YouTube's player JS challenges with the Node.js from the `nodejs-wheel-binaries` package (`ytdlp.NODE`);
+  it retries on its own. `YouTube` excludes
   `music.youtube.com` so a music link isn't answered twice. `Instagram` handles `GraphVideo`,
   `GraphImage` and `GraphSidecar` (carousel children are typed `XDTGraph*`, so it branches on
   `is_video`, and keeps them in order in `album`); the API reports errors as HTTP 200 with

@@ -13,8 +13,8 @@ Supported sources:
 |--------|-------------------|---------|
 | **Twitter / X** (`twitter.com`, `x.com`, `t.co`) | Photos (upscaled to original quality), GIFs, videos (the best version that fits Telegram's upload limit) | [fxtwitter](https://github.com/FxEmbed/FxEmbed) public API |
 | **Instagram** (`instagram.com`) | Photos and videos from posts, reels and carousels | [instagram-looter2](https://rapidapi.com/) via RapidAPI (key required) |
-| **YouTube** (`youtube.com`, `youtu.be`) | H.264 video with AAC audio, best quality that fits Telegram's upload limit | [pytubefix](https://github.com/JuanBindez/pytubefix) + ffmpeg |
-| **YouTube Music** (`music.youtube.com`) | Audio only (highest bitrate M4A/AAC), sent as a music track with title, artist and duration | [pytubefix](https://github.com/JuanBindez/pytubefix) |
+| **YouTube** (`youtube.com`, `youtu.be`) | H.264 video with AAC audio, best quality that fits Telegram's upload limit | [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg |
+| **YouTube Music** (`music.youtube.com`) | Audio only (highest bitrate M4A/AAC), sent as a music track with title, artist and duration | [yt-dlp](https://github.com/yt-dlp/yt-dlp) |
 
 The bot is **whitelist-only**: it ignores everyone except the user IDs you configure.
 
@@ -85,6 +85,7 @@ main.py                            entry point: loads env, wires adapters, start
 └── instagram/instagram.py         Instagram adapter
 └── yt/youtube.py                  YouTube adapter
 └── yt/youtube_music.py            YouTube Music adapter (audio only)
+└── yt/ytdlp.py                    yt-dlp session shared by both: extract formats, download the ones picked
 ```
 
 Each adapter implements `SocialMedia` (`is_valid_url` + `get_media`). The bot tries every adapter
@@ -128,8 +129,9 @@ push builds and publishes the Docker image.
   while (about 25 s for a 4.5-minute 1080p video on 12 cores; a small host may take longer than the video lasts).
 - Tweets mixing photos and videos are sent as photos first, then videos. A carousel video too large
   for Telegram to fetch by URL (over 20 MB) makes its album fall back to the same photos-then-videos order.
-- Twitter/Instagram downloads depend on third-party APIs that may rate-limit or change. YouTube occasionally refuses
-  a download (HTTP 403); the bot retries once with another pytubefix client before giving up.
+- Twitter/Instagram downloads depend on third-party APIs that may rate-limit or change. YouTube changes its player
+  to block downloaders every few weeks; yt-dlp keeps up, so keep it updated (it solves YouTube's player challenges
+  with the Node.js that is installed with it).
 
 ## Special thanks
 
