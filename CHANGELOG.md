@@ -10,6 +10,32 @@ Versions follow [semver](https://semver.org). Commits follow
 
 ---
 
+## v2.3.3 — 2026-12-07
+
+YouTube links that YouTube's latest player changes had broken download again.
+
+### Fixed
+- **YouTube downloads now use yt-dlp instead of pytubefix**: YouTube's new players break pytubefix (even its latest release), and some videos only offered streams that need an anti-bot token, so they got "No media found". yt-dlp solves the player challenges with Node.js and gets plain downloads. Format choice is unchanged: the best H.264 video and original-language M4A audio that fit, joined or re-encoded with ffmpeg. YouTube Music tracks now take their title and artists from the track metadata.
+- **Playlist and channel links** fail fast with "No media found" instead of fetching every video in them.
+
+### Changed
+- Node.js now comes from the `nodejs-wheel-binaries` package (musl wheels included, so the Alpine image needs no new system package). The YouTube 403 retry with another client is gone, since yt-dlp retries by itself.
+
+### Maintenance
+- The Docker image and the dev environment run Python 3.15 (`requires-python` stays at 3.14+).
+- Tag releases run the CI checks first and take their notes from this file.
+
+### Bug Fixes
+
+- [b37711a](https://github.com/Toshik1978/social-media-downloader/commit/b37711a10f2555db7e246012378e9f4ffcf2fa90) fix(yt): download YouTube videos and music with yt-dlp instead of pytubefix (#23)
+
+### Others
+
+- [e9fdb5c](https://github.com/Toshik1978/social-media-downloader/commit/e9fdb5cab681b0e1a1668726d91c8280b0dd3c87) ci(release): gate tag releases on checks and publish notes from CHANGELOG
+- [0cbec2d](https://github.com/Toshik1978/social-media-downloader/commit/0cbec2ddf8141d6d381d5f60335f0fcad739cff4) build: bump Python to 3.15 (#22)
+
+---
+
 ## v2.3.2 — 2026-11-28
 
 Slow video sends no longer post error tracebacks to the chat.
