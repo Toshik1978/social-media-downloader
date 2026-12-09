@@ -1,12 +1,15 @@
+import asyncio
 import json
 import logging
 import traceback
 from logging import Logger
 from os import makedirs
 
+import httpx
 import telegram.error
 from telegram import BotCommand, Update
 from telegram.ext import Application, CallbackContext, CommandHandler, MessageHandler, PicklePersistence, filters
+from telegram.request import HTTPXRequest
 
 MEDIA_WRITE_TIMEOUT = 300
 """Seconds allowed to upload a media file (50 MB at ~1.5 Mbit/s)."""
@@ -14,6 +17,29 @@ MEDIA_WRITE_TIMEOUT = 300
 READ_TIMEOUT = 120
 """Seconds to wait for Telegram's answer. A video sent by URL is answered only after Telegram has fetched it (up to
 20 MB, e.g. from Instagram's CDN) and processed it, which often outlasts PTB's default 5 s."""
+
+CONNECT_RETRY_DELAYS = (1, 3)
+"""Seconds to wait before each resend of a Telegram request that couldn't connect."""
+
+
+class ConnectRetryRequest(HTTPXRequest):
+    """HTTPXRequest that resends a request when it couldn't connect to Telegram.
+
+    Only connection failures are retried: such a request never reached Telegram, so resending it can't
+    duplicate a message. Any other error (e.g. a read timeout) may come after Telegram got it, so it's raised as is.
+    """
+
+    async def do_request(self, *args, **kwargs) -> tuple[int, bytes]:
+        for delay in CONNECT_RETRY_DELAYS:
+            try:
+                return await super().do_request(*args, **kwargs)
+            except telegram.error.NetworkError as e:
+                if not isinstance(e.__cause__, httpx.ConnectError | httpx.ConnectTimeout):
+                    raise
+                logging.getLogger(__name__).warning(f"Can't connect to Telegram ({e}), retrying in {delay} s")
+            await asyncio.sleep(delay)
+        return await super().do_request(*args, **kwargs)
+
 
 """Command description decorator."""
 
@@ -47,13 +73,13 @@ class TelegramBot:
         # timeout fails them on slower links. Widening the except clauses instead isn't safe: TimedOut can fire
         # even when Telegram got the file, which would add a duplicate fallback message.
         # Telegram answers a media message only once it has fetched/processed the file, hence the long read timeout.
+        # A request that couldn't connect is resent (see ConnectRetryRequest).
         # Updates are handled concurrently: a download or re-encode can take minutes.
         self.application = (
             Application.builder()
             .token(token)
             .persistence(persistence)
-            .read_timeout(READ_TIMEOUT)
-            .media_write_timeout(MEDIA_WRITE_TIMEOUT)
+            .request(ConnectRetryRequest(read_timeout=READ_TIMEOUT, media_write_timeout=MEDIA_WRITE_TIMEOUT))
             .concurrent_updates(True)
             .post_init(self._post_init)
             .build()

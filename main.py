@@ -11,12 +11,17 @@ from yt.youtube import YouTube
 from yt.youtube_music import YouTubeMusic
 
 
+def configure_logging() -> None:
+    logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
+    # httpx logs every request URL at INFO, and Telegram's carry the bot token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
 def main() -> None:
     """Console-script entry point."""
 
     load_dotenv()
-    # Enable logging
-    logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
+    configure_logging()
     logger = logging.getLogger(__name__)
     # Create all clients
     sm = [

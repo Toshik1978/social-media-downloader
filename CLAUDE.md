@@ -150,6 +150,9 @@ The entry point is `main.py` (`main:main`). Adapters + the bot:
   then videos via the size-aware path). Media uploads get a 300 s write timeout (`MEDIA_WRITE_TIMEOUT`), and every Telegram request a 120 s read
   timeout (`READ_TIMEOUT`): Telegram answers a URL video only after fetching it. A send that still raises `TimedOut`
   is logged and the link's remaining media skipped — no retry or fallback, since Telegram may have delivered it.
+  Only a request that couldn't connect (`httpx.ConnectError`/`ConnectTimeout`, so it never reached Telegram) is
+  resent, after 1 s then 3 s (`ConnectRetryRequest` in `bot/telegram_bot.py`).
+- The `httpx` logger is set to WARNING (`main.configure_logging`): its INFO lines carry the bot token in the URL.
 - Persistence is a pickle file at `.data/persistence`; the `.data/` dir is gitignored.
 - Secrets (`.env`, `RAPID_API_KEY`, `BOT_TOKEN`) must never be committed.
 - Flat layout: `main.py` plus the packages, all listed in
