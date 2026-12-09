@@ -10,6 +10,20 @@ Versions follow [semver](https://semver.org). Commits follow
 
 ---
 
+## v2.3.4 — 2026-12-09
+
+A brief network drop no longer fails a download, and the logs no longer hold the bot token.
+
+### Fixed
+- **Sends that couldn't connect to Telegram are retried**: a request that fails to connect never reaches Telegram, so it is resent after 1 s, then 3 s, instead of answering with an error. Timeouts and other network errors still aren't retried, since Telegram may already have the message.
+- **The bot token is no longer logged**: httpx logged every Telegram request URL, token included, at INFO; its logger is now at WARNING. If you ran an earlier version, consider revoking the token in BotFather.
+
+### Bug Fixes
+
+- [77d79a4](https://github.com/Toshik1978/social-media-downloader/commit/77d79a4c82e9fa000f07d687fc8cd780cdddea76) fix(bot): resend Telegram requests that couldn't connect and stop logging the bot token
+
+---
+
 ## v2.3.3 — 2026-12-07
 
 YouTube links that YouTube's latest player changes had broken download again.

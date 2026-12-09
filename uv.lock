@@ -562,7 +562,7 @@ wheels = [
 
 [[package]]
 name = "social-media-downloader"
-version = "2.3.3"
+version = "2.3.4"
 source = { editable = "." }
 dependencies = [
     { name = "nodejs-wheel-binaries" },

@@ -1,6 +1,6 @@
 [project]
 name = "social-media-downloader"
-version = "2.3.3"
+version = "2.3.4"
 description = "Social Media Downloader Telegram Bot"
 readme = "README.md"
 license = "MIT"
