@@ -1,10 +1,13 @@
 import logging
 import os
 import subprocess
+from unittest.mock import MagicMock
 
 import pytest
+from yt_dlp.networking.exceptions import HTTPError, TransportError
 from yt_dlp.utils import DownloadError
 
+from media.media import ServiceUnavailable
 from tests.yt_fakes import audio_format, info_dict, patch_ytdlp
 from yt import ytdlp
 
@@ -79,3 +82,33 @@ def test_download_file_survives_the_session(monkeypatch):
         info = session.extract(URL)
         f = session.download_file(info, info["formats"][0])
     assert f.read() == b"<140>"
+
+
+def _network_error(status: int | None) -> Exception:
+    if status is None:
+        return TransportError("timed out")
+    return HTTPError(MagicMock(status=status, reason="Error"))
+
+
+@pytest.mark.parametrize("method", ["extract", "download"])
+@pytest.mark.parametrize(("status", "unavailable"), [(None, True), (503, True), (403, False)])
+def test_network_errors_raise_service_unavailable(monkeypatch, method, status, unavailable):
+    cause = _network_error(status)
+    ydl = MagicMock()
+    error = DownloadError("ERROR: failed", (type(cause), cause, None))
+    ydl.extract_info.side_effect = ydl.process_ie_result.side_effect = error
+    monkeypatch.setattr("yt.ytdlp.YoutubeDL", lambda params: ydl)
+    with ytdlp.Session(logger) as session, pytest.raises(Exception) as raised:
+        if method == "extract":
+            session.extract(URL)
+        else:
+            session.download({}, {"format_id": "18"})
+    assert raised.type is (ServiceUnavailable if unavailable else DownloadError)
+
+
+def test_other_ytdlp_errors_are_kept(monkeypatch):
+    ydl = MagicMock()
+    ydl.extract_info.side_effect = DownloadError("ERROR: Private video")
+    monkeypatch.setattr("yt.ytdlp.YoutubeDL", lambda params: ydl)
+    with ytdlp.Session(logger) as session, pytest.raises(DownloadError):
+        session.extract(URL)

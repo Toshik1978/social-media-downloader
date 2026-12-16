@@ -118,7 +118,8 @@ The entry point is `main.py` (`main:main`). Adapters + the bot:
   `music.youtube.com` so a music link isn't answered twice. `Instagram` handles `GraphVideo`,
   `GraphImage` and `GraphSidecar` (carousel children are typed `XDTGraph*`, so it branches on
   `is_video`, and keeps them in order in `album`); the API reports errors as HTTP 200 with
-  `"status": false`, and has outages answering HTTP 500 — server errors and dropped connections are retried
+  `"status": false`, fails on most `instagram.com/share/…` links (so they're first resolved to the post link they
+  redirect to, or sent as is if that fails), and has outages answering HTTP 500 — server errors and dropped connections are retried
   twice (after 1 s, then 3 s), then raise `ServiceUnavailable`; client errors (e.g. 429 quota) aren't retried.
 
 ### Adding a new source
@@ -139,7 +140,8 @@ The entry point is `main.py` (`main:main`). Adapters + the bot:
 - Network calls use `requests` with an explicit `timeout`; keep timeouts on any new outbound call.
 - Adapter exceptions in `download_message_handler` are caught and logged per-adapter, then the bot
   moves on; a totally failed message replies "No media found", or "<Adapter> is unavailable right now, try again
-  later" when an adapter raised `media.media.ServiceUnavailable` (its service kept failing).
+  later" when an adapter raised `media.media.ServiceUnavailable` (its service kept failing) or a `requests` connection
+  error, timeout or HTTP 5xx (`_is_unavailable`). `yt/ytdlp.py` turns yt-dlp's network and 5xx errors into it.
 - Telegram has size limits (`constants.FileSizeLimit`): a URL video is sent as the first of `[source, *fallbacks]`
   that fits (by URL ≤ 20 MB, uploaded ≤ 50 MB; a version that errors or has no `Content-Length` is skipped); if
   none fits, the smallest that responded is re-encoded with `ffmpeg.transcode` when `ffmpeg.video_bitrate` allows,
@@ -147,7 +149,9 @@ The entry point is `main.py` (`main:main`). Adapters + the bot:
   file; `YouTubeMusic` returns nothing if the stream exceeds the upload limit. `album` items go out as
   media groups of at most 10 (`constants.MediaGroupLimit.MAX_MEDIA_LENGTH`); if Telegram rejects a group
   that has videos (`BadRequest`, e.g. a video over 20 MB), that batch is resent per kind (photos group,
-  then videos via the size-aware path). Media uploads get a 300 s write timeout (`MEDIA_WRITE_TIMEOUT`), and every Telegram request a 120 s read
+  then videos via the size-aware path). Photos, gifs and videos Telegram rejects by URL (`BadRequest`, e.g.
+  `webpage_curl_failed`) are downloaded and uploaded (photos ≤ 10 MB each, ≤ 50 MB per group or file); if that
+  fails too, the bot sends direct links. Media uploads get a 300 s write timeout (`MEDIA_WRITE_TIMEOUT`), and every Telegram request a 120 s read
   timeout (`READ_TIMEOUT`): Telegram answers a URL video only after fetching it. A send that still raises `TimedOut`
   is logged and the link's remaining media skipped — no retry or fallback, since Telegram may have delivered it.
   Only a request that couldn't connect (`httpx.ConnectError`/`ConnectTimeout`, so it never reached Telegram) is

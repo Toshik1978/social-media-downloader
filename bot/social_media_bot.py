@@ -35,8 +35,16 @@ async def _run_blocking[T](fn: Callable[..., T], *args) -> T:
     return await asyncio.get_running_loop().run_in_executor(_blocking_pool, fn, *args)
 
 
+def _is_unavailable(e: Exception) -> bool:
+    """Whether an adapter failed because its service is down or unreachable, so trying again later may work."""
+
+    if isinstance(e, requests.HTTPError):
+        return e.response is not None and e.response.status_code >= 500
+    return isinstance(e, ServiceUnavailable | requests.ConnectionError | requests.Timeout)
+
+
 def _open_video(url: str) -> tuple[requests.Response, int]:
-    """Start streaming a video and read its size."""
+    """Start streaming a video (or gif) and read its size."""
 
     request = requests.get(url, stream=True, timeout=30)
     try:
@@ -50,6 +58,24 @@ def _open_video(url: str) -> tuple[requests.Response, int]:
 def _save_video(request: requests.Response, f: IO[bytes]) -> None:
     for chunk in request.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
         f.write(chunk)
+
+
+def _download_photos(urls: list[str]) -> dict[str, bytes]:
+    """Download photos to upload them in one media group; ValueError if they exceed Telegram's limits."""
+
+    files = {}
+    for url in urls:
+        content = bytearray()
+        with requests.get(url, stream=True, timeout=30) as request:
+            request.raise_for_status()
+            for chunk in request.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
+                content += chunk
+                if len(content) > constants.FileSizeLimit.PHOTOSIZE_UPLOAD:
+                    raise ValueError(f"Photo is too large to upload: {url}")
+        files[url] = bytes(content)
+        if sum(map(len, files.values())) > constants.FileSizeLimit.FILESIZE_UPLOAD:
+            raise ValueError("Photos are too large to upload together")
+    return files
 
 
 class SocialMediaBot(TelegramBot):
@@ -132,7 +158,7 @@ class SocialMediaBot(TelegramBot):
                         "warning",
                         f"{social.__class__.__name__} failed to get media: {e.__class__.__qualname__}: {e}",
                     )
-                    if isinstance(e, ServiceUnavailable):
+                    if _is_unavailable(e):
                         unavailable.append(social.__class__.__name__)
                     continue
 
@@ -209,32 +235,69 @@ class SocialMediaBot(TelegramBot):
     ) -> None:
         # Telegram limits a media group to 10 items.
         for batch in batched(album, constants.MediaGroupLimit.MAX_MEDIA_LENGTH, strict=False):
+            videos = [item for item in batch if isinstance(item, Video)]
+            photos = [item for item in batch if isinstance(item, Photo)]
+            if not videos:
+                await self.__reply_photos(update, context, photos, caption)
+                caption = None
+                continue
+
             try:
                 await self.__reply_media_group(update, context, batch, caption)
             except telegram.error.BadRequest as e:
                 # Most likely a video Telegram can't fetch by URL (over 20 MB). Send the batch per media kind,
                 # so videos go through the size-aware path; this loses the order within the batch.
-                videos = [item for item in batch if isinstance(item, Video)]
-                if not videos:
-                    raise
                 self._log(update, "info", f"{e.__class__.__qualname__}: {e}")
                 self._log(update, "info", "Media group was rejected, sending photos and videos separately")
-                photos = [item for item in batch if isinstance(item, Photo)]
                 if photos:
-                    await self.__reply_media_group(update, context, photos, caption)
+                    await self.__reply_photos(update, context, photos, caption)
                     caption = None
                 await self._reply_videos(update, context, videos, caption)
             caption = None
 
-    async def __reply_media_group(
-        self, update: Update, context: CallbackContext, items: Sequence[Photo | Video], caption: str | None
+    async def __reply_photos(
+        self, update: Update, context: CallbackContext, photos: list[Photo], caption: str | None
     ) -> None:
+        """Send photos by URL; if Telegram rejects that, upload them; if that fails too, send direct links."""
+
+        try:
+            await self.__reply_media_group(update, context, photos, caption)
+            return
+        except telegram.error.BadRequest as e:
+            # Telegram sometimes can't fetch a URL that works from here ("webpage_curl_failed").
+            self._log(update, "info", f"{e.__class__.__qualname__}: {e}")
+            self._log(update, "info", "Photos were rejected, using upload method")
+
+        try:
+            files = await _run_blocking(_download_photos, [photo.url for photo in photos])
+            await self.__reply_media_group(update, context, photos, caption, files)
+        except (requests.RequestException, ValueError, telegram.error.BadRequest) as e:
+            self._log(update, "info", f"{e.__class__.__qualname__}: {e}")
+            self._log(update, "info", "Error occurred when trying to send photos, sending direct links")
+            for photo in photos:
+                await update.effective_message.reply_text(
+                    f"Error occurred when trying to send photo. Direct link:\n{photo.url}", do_quote=True
+                )
+
+    async def __reply_media_group(
+        self,
+        update: Update,
+        context: CallbackContext,
+        items: Sequence[Photo | Video],
+        caption: str | None,
+        files: dict[str, bytes] | None = None,
+    ) -> None:
+        # Photos are sent by URL unless `files` has their content.
         # A caption on the first item is shown as the caption of the whole group.
         group = []
         for i, item in enumerate(items):
             item_caption = None if i else caption
             if isinstance(item, Photo):
-                group.append(InputMediaPhoto(media=item.url, caption=item_caption))
+                group.append(
+                    InputMediaPhoto(
+                        media=(files or {}).get(item.url, item.url), caption=item_caption, filename="photo.jpg"
+                    )
+                )
             else:
                 group.append(
                     InputMediaVideo(
@@ -255,18 +318,45 @@ class SocialMediaBot(TelegramBot):
         self, update: Update, context: CallbackContext, gifs: list[Gif], caption: str | None = None
     ) -> None:
         for gif in gifs:
-            await update.effective_message.reply_animation(
-                animation=gif.url,
-                duration=gif.duration,
-                width=gif.width,
-                height=gif.height,
-                caption=caption,
-                do_quote=True,
-            )
+            if await self.__reply_gif(update, gif, caption):
+                context.bot_data["stats"][update.effective_user.id]["media_downloaded"] += 1
             caption = None
 
+    async def __reply_gif(self, update: Update, gif: Gif, caption: str | None) -> bool:
+        """Send a gif by URL, else upload it. False if neither worked and a direct link was sent instead."""
+
+        options = {
+            "duration": gif.duration,
+            "width": gif.width,
+            "height": gif.height,
+            "caption": caption,
+            "do_quote": True,
+        }
+        try:
+            await update.effective_message.reply_animation(animation=gif.url, **options)
             self._log(update, "info", "Sent gif")
-            context.bot_data["stats"][update.effective_user.id]["media_downloaded"] += 1
+            return True
+        except telegram.error.BadRequest as e:
+            self._log(update, "info", f"{e.__class__.__qualname__}: {e}")
+            self._log(update, "info", "Gif was rejected, using upload method")
+
+        try:
+            request, size = await _run_blocking(_open_video, gif.url)
+            with request, TemporaryFile() as tf:
+                if size > constants.FileSizeLimit.FILESIZE_UPLOAD:
+                    raise ValueError(f"Gif is too large to upload ({size})")
+                await _run_blocking(_save_video, request, tf)
+                tf.seek(0)
+                await update.effective_message.reply_animation(animation=tf, filename="animation.mp4", **options)
+            self._log(update, "info", "Sent gif (upload)")
+            return True
+        except (requests.RequestException, KeyError, ValueError, telegram.error.BadRequest) as e:
+            self._log(update, "info", f"{e.__class__.__qualname__}: {e}")
+            self._log(update, "info", "Error occurred when trying to send gif, sending direct link")
+            await update.effective_message.reply_text(
+                f"Error occurred when trying to send gif. Direct link:\n{gif.url}", do_quote=True
+            )
+            return False
 
     async def _reply_videos(
         self, update: Update, context: CallbackContext, videos: list[Video], caption: str | None = None
@@ -294,15 +384,25 @@ class SocialMediaBot(TelegramBot):
                 if video_size <= constants.FileSizeLimit.FILESIZE_DOWNLOAD:
                     request.close()
                     # Try sending by url
-                    await update.effective_message.reply_video(
-                        video=url,
-                        duration=video.duration,
-                        width=video.width,
-                        height=video.height,
-                        caption=caption,
-                        do_quote=True,
+                    try:
+                        await update.effective_message.reply_video(
+                            video=url,
+                            duration=video.duration,
+                            width=video.width,
+                            height=video.height,
+                            caption=caption,
+                            do_quote=True,
+                        )
+                        self._log(update, "info", "Sent video (download)")
+                        return
+                    except telegram.error.BadRequest as e:
+                        # Telegram sometimes can't fetch a URL that works from here ("webpage_curl_failed").
+                        self._log(update, "info", f"{e.__class__.__qualname__}: {e}")
+                        self._log(update, "info", "Video was rejected, using upload method")
+                    request, video_size = await _run_blocking(_open_video, url)
+                    await self.__upload_video(
+                        update, video, request, video_size, caption, "Telegram couldn't fetch the video"
                     )
-                    self._log(update, "info", "Sent video (download)")
                     return
 
                 if video_size <= constants.FileSizeLimit.FILESIZE_UPLOAD:
@@ -311,28 +411,9 @@ class SocialMediaBot(TelegramBot):
                         "info",
                         f"Video size ({video_size}) is bigger than MAX_FILESIZE_UPLOAD, using upload method",
                     )
-                    message = await update.effective_message.reply_text(
-                        "Video is too large for direct download\nUsing upload method (this might take a bit longer)",
-                        do_quote=True,
+                    await self.__upload_video(
+                        update, video, request, video_size, caption, "Video is too large for direct download"
                     )
-                    try:
-                        with request, TemporaryFile() as tf:
-                            self._log(update, "info", f"Downloading video (Content-length: {video_size})")
-                            await _run_blocking(_save_video, request, tf)
-                            self._log(update, "info", "Video downloaded, uploading to Telegram")
-                            tf.seek(0)
-                            await update.effective_message.reply_video(
-                                video=tf,
-                                duration=video.duration,
-                                width=video.width,
-                                height=video.height,
-                                caption=caption,
-                                do_quote=True,
-                                supports_streaming=True,
-                            )
-                            self._log(update, "info", "Sent video (upload)")
-                    finally:
-                        await self.__delete_notice(update, message)
                     return
 
                 self._log(update, "info", f"Video size ({video_size}) is bigger than FILESIZE_UPLOAD: {url}")
@@ -347,10 +428,38 @@ class SocialMediaBot(TelegramBot):
                 await update.effective_message.reply_text(
                     f"Video is too large for Telegram upload. Direct video link:\n{video.source}", do_quote=True
                 )
-        except (requests.RequestException, telegram.error.BadRequest) as e:
+        except (requests.RequestException, KeyError, ValueError, telegram.error.BadRequest) as e:
             self._log(update, "info", f"{e.__class__.__qualname__}: {e}")
             self._log(update, "info", "Error occurred when trying to send video, sending direct link")
             await self.__reply_video_error_link(update, video)
+
+    async def __upload_video(
+        self, update: Update, video: Video, request: requests.Response, size: int, caption: str | None, reason: str
+    ) -> None:
+        """Download the opened video and upload it, telling the user the reason meanwhile."""
+
+        with request:
+            message = await update.effective_message.reply_text(
+                f"{reason}\nUsing upload method (this might take a bit longer)", do_quote=True
+            )
+            try:
+                with TemporaryFile() as tf:
+                    self._log(update, "info", f"Downloading video (Content-length: {size})")
+                    await _run_blocking(_save_video, request, tf)
+                    self._log(update, "info", "Video downloaded, uploading to Telegram")
+                    tf.seek(0)
+                    await update.effective_message.reply_video(
+                        video=tf,
+                        duration=video.duration,
+                        width=video.width,
+                        height=video.height,
+                        caption=caption,
+                        do_quote=True,
+                        supports_streaming=True,
+                    )
+                    self._log(update, "info", "Sent video (upload)")
+            finally:
+                await self.__delete_notice(update, message)
 
     async def __reply_video_error_link(self, update: Update, video: Video) -> None:
         await update.effective_message.reply_text(

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from media.media import Gif, Medias, Photo, SocialMedia, Video, is_http_url_on
+from media.media import Gif, Medias, Photo, ServiceUnavailable, SocialMedia, Video, is_http_url_on
 
 
 class Twitter(SocialMedia):
@@ -62,6 +62,8 @@ class Twitter(SocialMedia):
 
         # Errors come back as JSON too (e.g. HTTP 404 {"code": 404, "message": "NOT_FOUND"}), so no raise_for_status.
         r = requests.get(f"https://api.fxtwitter.com/status/{tweet_id}", timeout=30)
+        if r.status_code >= 500:
+            raise ServiceUnavailable(f"API returned HTTP {r.status_code}")
         try:
             j = r.json()
         except requests.exceptions.JSONDecodeError as exc:

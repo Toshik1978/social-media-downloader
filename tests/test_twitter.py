@@ -4,14 +4,15 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from media.media import Gif, Photo, Video
+from media.media import Gif, Photo, ServiceUnavailable, Video
 from twitter.twitter import Twitter
 
 logger = logging.getLogger("test")
 
 
-def resp(*, json=None, text="", url="", raises=None):
+def resp(*, json=None, text="", url="", raises=None, status=200):
     r = MagicMock()
+    r.status_code = status
     r.url = url
     r.text = text
     if raises is not None:
@@ -181,4 +182,17 @@ def test_api_unparseable_reraises(twitter, monkeypatch):
         lambda *a, **k: resp(text="not html", raises=requests.exceptions.JSONDecodeError("e", "doc", 0)),
     )
     with pytest.raises(requests.exceptions.JSONDecodeError):
+        twitter.get_media("https://twitter.com/user/status/123")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        resp(json={"code": 500, "message": "API_FAIL"}, status=500),
+        resp(text="<html>Bad gateway</html>", raises=requests.exceptions.JSONDecodeError("e", "doc", 0), status=502),
+    ],
+)
+def test_api_server_error_raises_service_unavailable(twitter, monkeypatch, response):
+    monkeypatch.setattr(requests, "get", lambda *a, **k: response)
+    with pytest.raises(ServiceUnavailable):
         twitter.get_media("https://twitter.com/user/status/123")

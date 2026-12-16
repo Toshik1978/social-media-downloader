@@ -4,6 +4,7 @@ import copy
 import os
 import shutil
 from collections.abc import Iterator
+from contextlib import contextmanager
 from logging import Logger
 from tempfile import TemporaryDirectory, TemporaryFile
 from types import TracebackType
@@ -11,6 +12,10 @@ from typing import IO, Any
 
 from nodejs_wheel import executable
 from yt_dlp import YoutubeDL
+from yt_dlp.networking.exceptions import HTTPError, TransportError
+from yt_dlp.utils import DownloadError
+
+from media.media import ServiceUnavailable
 
 NODE = os.path.join(executable.ROOT_DIR, *(["node.exe"] if os.name == "nt" else ["bin", "node"]))
 """The Node.js that comes with the `nodejs-wheel-binaries` package: yt-dlp runs YouTube's player code in it to solve
@@ -18,6 +23,19 @@ the challenges that guard the stream URLs (without it most formats are missing).
 
 SOCKET_TIMEOUT = 30
 """Seconds yt-dlp waits on a stalled connection."""
+
+
+@contextmanager
+def _network_errors() -> Iterator[None]:
+    """Raise ServiceUnavailable when yt-dlp gave up on a network or server error; its other errors are kept."""
+
+    try:
+        yield
+    except DownloadError as e:
+        cause = e.exc_info[1] if e.exc_info else None
+        if isinstance(cause, TransportError) or (isinstance(cause, HTTPError) and cause.status >= 500):
+            raise ServiceUnavailable(str(e)) from e
+        raise
 
 
 class Session:
@@ -80,7 +98,8 @@ class Session:
     def extract(self, url: str) -> dict[str, Any]:
         """Get the video's metadata and its `formats`, without downloading anything."""
 
-        return self.__ydl.extract_info(url, download=False)
+        with _network_errors():
+            return self.__ydl.extract_info(url, download=False)
 
     def download(self, info: dict[str, Any], fmt: dict[str, Any]) -> str:
         """Download one format of `info` (from `extract`); returns the file path, valid until the session closes."""
@@ -89,7 +108,8 @@ class Session:
         self.__wanted = fmt["format_id"]
         try:
             # yt-dlp records the download in the info it gets; keep the caller's for the next one.
-            result = self.__ydl.process_ie_result(copy.deepcopy(info), download=True)
+            with _network_errors():
+                result = self.__ydl.process_ie_result(copy.deepcopy(info), download=True)
         finally:
             self.__wanted = None
         return result["requested_downloads"][0]["filepath"]

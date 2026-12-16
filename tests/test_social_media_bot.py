@@ -39,6 +39,17 @@ def fake_response(size: int) -> MagicMock:
     return resp
 
 
+def photo_response(*chunks: bytes) -> MagicMock:
+    resp = MagicMock()
+    resp.__enter__.return_value = resp
+    resp.iter_content.return_value = chunks
+    return resp
+
+
+def http_error(status: int) -> requests.HTTPError:
+    return requests.HTTPError(f"{status} Error", response=MagicMock(status_code=status))
+
+
 # --- command handlers -------------------------------------------------------
 
 
@@ -91,6 +102,23 @@ async def test_download_unavailable_service_is_reported(bot):
     update, context = make_update(text="https://example.com"), make_context()
     await bot.download_message_handler(update, context)
     assert texts(update) == ["FakeAdapter is unavailable right now, try again later"]
+
+
+@pytest.mark.parametrize(
+    ("error", "reply"),
+    [
+        (requests.ReadTimeout("slow"), "FakeAdapter is unavailable right now, try again later"),
+        (requests.ConnectionError("reset"), "FakeAdapter is unavailable right now, try again later"),
+        (http_error(503), "FakeAdapter is unavailable right now, try again later"),
+        (http_error(404), "No media found"),
+        (requests.HTTPError("no response"), "No media found"),
+    ],
+)
+async def test_download_network_errors_mean_unavailable_for_any_source(bot, error, reply):
+    bot._SocialMediaBot__sm = [FakeAdapter(error=error)]
+    update, context = make_update(text="https://example.com"), make_context()
+    await bot.download_message_handler(update, context)
+    assert texts(update) == [reply]
 
 
 async def test_download_unavailable_service_is_not_reported_when_media_was_sent(bot):
@@ -309,12 +337,69 @@ async def test_rejected_videos_only_album_falls_back_with_caption(bot, monkeypat
     assert captions == ["Text", None]
 
 
-async def test_rejected_photos_only_album_raises(bot):
+async def test_rejected_photos_are_uploaded(bot, monkeypatch):
+    # Telegram fails to fetch some photos by URL ("webpage_curl_failed") that download fine from here.
+    responses = {"http://p/1.jpg": photo_response(b"one"), "http://p/2.jpg": photo_response(b"t", b"wo")}
+    monkeypatch.setattr(requests, "get", lambda url, **k: responses[url])
+    update, context = make_update(), make_context()
+    context.bot_data["stats"] = {1: {"messages_handled": 0, "media_downloaded": 0}}
+    update.effective_message.reply_media_group.side_effect = [telegram.error.BadRequest("webpage_curl_failed"), None]
+    await bot._reply_album(update, context, [Photo("http://p/1.jpg"), Photo("http://p/2.jpg")], "Text")
+
+    group = update.effective_message.reply_media_group.await_args_list[1].args[0]
+    assert [item.media.input_file_content for item in group] == [b"one", b"two"]
+    assert [item.caption for item in group] == ["Text", None]
+    assert texts(update) == []
+    assert context.bot_data["stats"][1]["media_downloaded"] == 2
+
+
+async def test_rejected_mixed_album_uploads_photos_telegram_cant_fetch(bot, monkeypatch):
+    monkeypatch.setattr(
+        requests, "get", lambda url, **k: photo_response(b"one") if url.endswith(".jpg") else fake_response(1024)
+    )
+    update, context = make_update(), make_context()
+    context.bot_data["stats"] = {1: {"messages_handled": 0, "media_downloaded": 0}}
+    rejected = telegram.error.BadRequest("webpage_curl_failed")
+    update.effective_message.reply_media_group.side_effect = [rejected, rejected, None]
+    await bot._reply_album(update, context, [Video("http://v/1.mp4"), Photo("http://p/2.jpg")], "Text")
+
+    group = update.effective_message.reply_media_group.await_args_list[2].args[0]
+    assert [item.media.input_file_content for item in group] == [b"one"]
+    update.effective_message.reply_video.assert_awaited_once()
+    assert context.bot_data["stats"][1]["media_downloaded"] == 2
+
+
+PHOTO_LINKS = [
+    "Error occurred when trying to send photo. Direct link:\nhttp://p/1.jpg",
+    "Error occurred when trying to send photo. Direct link:\nhttp://p/2.jpg",
+]
+
+
+async def test_photos_rejected_as_files_too_are_sent_as_links(bot, monkeypatch):
+    monkeypatch.setattr(requests, "get", lambda *a, **k: photo_response(b"one"))
     update, context = make_update(), make_context()
     context.bot_data["stats"] = {1: {"messages_handled": 0, "media_downloaded": 0}}
     update.effective_message.reply_media_group.side_effect = telegram.error.BadRequest("bad photo")
-    with pytest.raises(telegram.error.BadRequest):
-        await bot._reply_album(update, context, [Photo("http://p/1.jpg")])
+    await bot._reply_album(update, context, [Photo("http://p/1.jpg"), Photo("http://p/2.jpg")])
+    assert update.effective_message.reply_media_group.await_count == 2
+    assert texts(update) == PHOTO_LINKS
+    assert context.bot_data["stats"][1]["media_downloaded"] == 0
+
+
+@pytest.mark.parametrize("failure", ["download", "photo too large", "group too large"])
+async def test_photos_that_cant_be_uploaded_are_sent_as_links(bot, monkeypatch, failure):
+    if failure == "download":
+        monkeypatch.setattr(requests, "get", MagicMock(side_effect=requests.ConnectionError("reset")))
+    else:
+        monkeypatch.setattr(requests, "get", lambda *a, **k: photo_response(b"a" * 8, b"a" * 8))
+        photo, total = (15, 40) if failure == "photo too large" else (20, 30)
+        limits = MagicMock(PHOTOSIZE_UPLOAD=photo, FILESIZE_UPLOAD=total)
+        monkeypatch.setattr(constants, "FileSizeLimit", limits)
+    update, context = make_update(), make_context()
+    update.effective_message.reply_media_group.side_effect = telegram.error.BadRequest("webpage_curl_failed")
+    await bot._reply_album(update, context, [Photo("http://p/1.jpg"), Photo("http://p/2.jpg")])
+    update.effective_message.reply_media_group.assert_awaited_once()
+    assert texts(update) == PHOTO_LINKS
 
 
 # --- captions -----------------------------------------------------------------
@@ -401,6 +486,76 @@ async def test_reply_video_small_sends_by_url(bot, monkeypatch):
     update.effective_message.reply_video.assert_awaited_with(
         video="http://v/small.mp4", duration=12, width=720, height=1280, caption=None, do_quote=True
     )
+
+
+async def test_reply_video_rejected_by_url_is_uploaded(bot, monkeypatch):
+    monkeypatch.setattr(requests, "get", lambda *a, **k: fake_response(1024))
+    uploaded = []
+
+    async def reply_video(video, **kwargs):
+        if isinstance(video, str):
+            raise telegram.error.BadRequest("webpage_curl_failed")
+        uploaded.append((video.read(), kwargs["caption"]))
+
+    update, context = make_update(), make_context()
+    context.bot_data["stats"] = {1: {"messages_handled": 0, "media_downloaded": 0}}
+    update.effective_message.reply_video.side_effect = reply_video
+    await bot._reply_videos(update, context, [Video("http://v/small.mp4")], "Text")
+    assert uploaded == [(b"a" * 8 + b"b" * 8, "Text")]
+    assert texts(update) == [
+        "Telegram couldn't fetch the video\nUsing upload method (this might take a bit longer)",
+    ]
+    update.effective_message.reply_text.return_value.delete.assert_awaited_once()
+
+
+@pytest.mark.parametrize("reopened", ["gone", "no-length"])
+async def test_reply_video_rejected_by_url_and_not_downloadable_sends_link(bot, monkeypatch, reopened):
+    second = fake_response(1024)
+    if reopened == "gone":
+        second.raise_for_status.side_effect = http_error(403)
+    else:
+        second.headers = CaseInsensitiveDict()
+    responses = iter([fake_response(1024), second])
+    monkeypatch.setattr(requests, "get", lambda *a, **k: next(responses))
+    update, context = make_update(), make_context()
+    context.bot_data["stats"] = {1: {"messages_handled": 0, "media_downloaded": 0}}
+    update.effective_message.reply_video.side_effect = telegram.error.BadRequest("webpage_curl_failed")
+    await bot._reply_videos(update, context, [Video("http://v/small.mp4")])
+    assert texts(update) == ["Error occurred when trying to send video. Direct link:\nhttp://v/small.mp4"]
+
+
+async def test_gif_rejected_by_url_is_uploaded(bot, monkeypatch):
+    monkeypatch.setattr(requests, "get", lambda *a, **k: fake_response(1024))
+    uploaded = []
+
+    async def reply_animation(animation, **kwargs):
+        if isinstance(animation, str):
+            raise telegram.error.BadRequest("webpage_curl_failed")
+        uploaded.append((animation.read(), kwargs["filename"], kwargs["caption"]))
+
+    update, context = make_update(), make_context()
+    context.bot_data["stats"] = {1: {"messages_handled": 0, "media_downloaded": 0}}
+    update.effective_message.reply_animation.side_effect = reply_animation
+    await bot._reply_gifs(update, context, [Gif("http://g/1.mp4")], "Text")
+    assert uploaded == [(b"a" * 8 + b"b" * 8, "animation.mp4", "Text")]
+    assert texts(update) == []
+    assert context.bot_data["stats"][1]["media_downloaded"] == 1
+
+
+@pytest.mark.parametrize("failure", ["download", "too large", "rejected"])
+async def test_gif_that_cant_be_uploaded_is_sent_as_link(bot, monkeypatch, failure):
+    if failure == "download":
+        monkeypatch.setattr(requests, "get", MagicMock(side_effect=requests.ConnectionError("reset")))
+    else:
+        size = constants.FileSizeLimit.FILESIZE_UPLOAD + 1 if failure == "too large" else 1024
+        monkeypatch.setattr(requests, "get", lambda *a, **k: fake_response(size))
+    update, context = make_update(), make_context()
+    context.bot_data["stats"] = {1: {"messages_handled": 0, "media_downloaded": 0}}
+    update.effective_message.reply_animation.side_effect = telegram.error.BadRequest("webpage_curl_failed")
+    await bot._reply_gifs(update, context, [Gif("http://g/1.mp4")])
+    assert update.effective_message.reply_animation.await_count == (2 if failure == "rejected" else 1)
+    assert texts(update) == ["Error occurred when trying to send gif. Direct link:\nhttp://g/1.mp4"]
+    assert context.bot_data["stats"][1]["media_downloaded"] == 0
 
 
 async def test_reply_video_medium_uploads_file(bot, monkeypatch):

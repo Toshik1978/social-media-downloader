@@ -163,3 +163,57 @@ def test_client_error_is_not_retried(instagram, monkeypatch):
     with pytest.raises(requests.HTTPError):
         instagram.get_media("https://instagram.com/reel/abc/")
     assert sleeps == []
+
+
+def _patch_share(monkeypatch, location):
+    """instagram.com answers with the redirect (or raises it), the API with a post; returns the URLs the API got."""
+    api_urls = []
+
+    def get(url, params=None, **k):
+        if params is not None:
+            api_urls.append(params["url"])
+            return _resp(VIDEO_POST)
+        assert k["allow_redirects"] is False and k["timeout"]
+        if isinstance(location, Exception):
+            raise location
+        return MagicMock(headers={"Location": location} if location else {})
+
+    monkeypatch.setattr(requests, "get", get)
+    return api_urls
+
+
+SHARE_URL = "https://www.instagram.com/share/BAbU9vpi08"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://www.instagram.com/reel/abc/?lqvp=xyz",
+        "/reel/abc/?lqvp=xyz",
+    ],
+)
+def test_share_link_is_resolved(instagram, monkeypatch, location):
+    api_urls = _patch_share(monkeypatch, location)
+    assert instagram.get_media(SHARE_URL).videos == [Video("https://cdn/v.mp4")]
+    assert api_urls == ["https://www.instagram.com/reel/abc/"]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        None,
+        "https://www.instagram.com/accounts/login/?next=x",
+        "https://evil.com/reel/abc/",
+        requests.ConnectionError("reset"),
+    ],
+)
+def test_unresolved_share_link_is_sent_as_is(instagram, monkeypatch, location):
+    api_urls = _patch_share(monkeypatch, location)
+    instagram.get_media(SHARE_URL)
+    assert api_urls == [SHARE_URL]
+
+
+def test_regular_link_is_not_resolved(instagram, monkeypatch):
+    api_urls = _patch_share(monkeypatch, AssertionError("not a share link"))
+    instagram.get_media("https://www.instagram.com/p/abc/?img_index=3")
+    assert api_urls == ["https://www.instagram.com/p/abc/?img_index=3"]
