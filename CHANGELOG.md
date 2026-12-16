@@ -10,6 +10,21 @@ Versions follow [semver](https://semver.org). Commits follow
 
 ---
 
+## v2.3.5 — 2026-12-16
+
+Media that Telegram can't fetch by itself now still arrives, and a source that is down says so.
+
+### Fixed
+- **Photos, gifs and videos Telegram rejects by URL are uploaded instead**: Telegram sometimes can't fetch a link that works fine elsewhere (`webpage_curl_failed`), which ended in a raw error for photos and gifs and a bare link for videos. The bot now downloads the file and uploads it, and sends a direct link only if that fails too.
+- **Instagram share links** (`instagram.com/share/…`) are resolved to the post they point to first, since the API fails on most of them.
+- **"Unavailable right now, try again later"** is now the answer for timeouts, connection errors and server errors from any source, instead of "No media found".
+
+### Bug Fixes
+
+- [b0eb490](https://github.com/Toshik1978/social-media-downloader/commit/b0eb490f9d1956ac566c2bf6a65f9baaf155b5ad) fix: upload media Telegram can't fetch and report unavailable sources
+
+---
+
 ## v2.3.4 — 2026-12-09
 
 A brief network drop no longer fails a download, and the logs no longer hold the bot token.
